@@ -49,7 +49,7 @@ src/copilot/
   web/                 HTML template and static assets
 tests/                 offline tests with a scripted fake LLM (no API keys needed)
 scripts/               smoke test against the real services
-docs/                  architecture, roadmap and per-phase walkthroughs
+docs/                  roadmap and per-phase walkthroughs
 ```
 
 ## Quick start
