@@ -1,0 +1,221 @@
+"""Graph nodes and routing functions.
+
+`make_nodes(deps)` closes over the injected services, so every node is a plain
+function of state that is easy to test with fakes.
+"""
+
+import json
+import logging
+from typing import Literal
+
+from langchain_core.documents import Document
+from langchain_core.language_models import BaseChatModel
+from pydantic import BaseModel, ValidationError
+
+from copilot.graph import prompts
+from copilot.graph.deps import CopilotDeps
+from copilot.graph.state import AgentState, Citation, EvidenceGrade, RouteDecision
+
+logger = logging.getLogger(__name__)
+
+
+def structured_call[T: BaseModel](
+    llm: BaseChatModel, schema: type[T], prompt: str, default: T
+) -> T:
+    """Ask for JSON and validate it against `schema`.
+
+    Only unparseable output falls back to `default`; auth, network and rate-limit
+    errors still raise, so real problems are never hidden behind a default.
+    """
+    text = llm.invoke(prompt).text
+    try:
+        start, end = text.index("{"), text.rindex("}") + 1
+        return schema.model_validate(json.loads(text[start:end]))
+    except (ValueError, json.JSONDecodeError, ValidationError):
+        logger.warning("Unparseable %s output, using default: %r", schema.__name__, text[:200])
+        return default
+
+
+def format_kb_evidence(docs: list[Document], max_chars: int) -> str:
+    return "\n\n".join(
+        f"[Source: {d.metadata.get('source', 'unknown')}]\n{d.page_content[:max_chars]}"
+        for d in docs
+    )
+
+
+def kb_citations(docs: list[Document]) -> list[Citation]:
+    seen: dict[str, Citation] = {}
+    for d in docs:
+        source = d.metadata.get("source", "Private KB")
+        page = d.metadata.get("page")
+        title = f"{source} (page {page})" if page else source
+        seen.setdefault(title, {"title": title, "url": "", "kind": "private_kb"})
+    return list(seen.values())
+
+
+def parse_web_results(result: dict, max_chars: int) -> tuple[str, list[Citation]]:
+    lines: list[str] = []
+    citations: list[Citation] = []
+    if result.get("answer"):
+        lines.append(f"Search summary: {result['answer']}")
+    for item in result.get("results", []):
+        url, title = item.get("url", ""), item.get("title", "")
+        lines.append(f"Title: {title}\nURL: {url}\nContent: {item.get('content', '')[:max_chars]}")
+        if url and all(c["url"] != url for c in citations):
+            citations.append({"title": title or url, "url": url, "kind": "web"})
+    return "\n\n".join(lines), citations
+
+
+def make_nodes(deps: CopilotDeps) -> dict:
+    llm, settings = deps.llm, deps.settings
+
+    def route_question(state: AgentState) -> dict:
+        decision = structured_call(
+            llm,
+            RouteDecision,
+            prompts.ROUTE.format(question=state["question"]),
+            default=RouteDecision(route="kb"),
+        )
+        return {"route": decision.route, "trace": [f"Router → {decision.route.upper()}"]}
+
+    def retrieve_kb(state: AgentState) -> dict:
+        docs = deps.retrieve(state["current_query"])
+        return {"kb_docs": docs, "trace": [f"Private KB retrieval → {len(docs)} chunks"]}
+
+    def grade_kb(state: AgentState) -> dict:
+        if not state["kb_docs"]:
+            return {"kb_grade": "weak", "trace": ["KB evidence → WEAK (no chunks)"]}
+        grade = structured_call(
+            llm,
+            EvidenceGrade,
+            prompts.GRADE_KB.format(
+                guard=prompts.INJECTION_GUARD,
+                question=state["question"],
+                evidence=format_kb_evidence(state["kb_docs"], settings.max_chunk_chars),
+            ),
+            default=EvidenceGrade(grade="weak"),
+        )
+        return {"kb_grade": grade.grade, "trace": [f"KB evidence → {grade.grade.upper()}"]}
+
+    def search_web(state: AgentState) -> dict:
+        try:
+            result = deps.web_search(state["current_query"])
+        except Exception:
+            # A search outage should degrade to "weak evidence", not an HTTP 500.
+            logger.exception("Web search failed")
+            return {"web_results": "", "web_citations": [], "trace": ["Web search → failed"]}
+        text, citations = parse_web_results(result, settings.max_web_chars)
+        return {
+            "web_results": text,
+            "web_citations": citations,
+            "trace": [f"Web search → {len(citations)} results"],
+        }
+
+    def grade_web(state: AgentState) -> dict:
+        if not state["web_results"].strip():
+            return {"web_grade": "weak", "trace": ["Web evidence → WEAK (no results)"]}
+        grade = structured_call(
+            llm,
+            EvidenceGrade,
+            prompts.GRADE_WEB.format(
+                guard=prompts.INJECTION_GUARD,
+                question=state["question"],
+                evidence=state["web_results"],
+            ),
+            default=EvidenceGrade(grade="weak"),
+        )
+        return {"web_grade": grade.grade, "trace": [f"Web evidence → {grade.grade.upper()}"]}
+
+    def rewrite_query(state: AgentState) -> dict:
+        previous = state["current_query"]
+        rewritten = (
+            llm.invoke(prompts.REWRITE.format(question=state["question"], previous=previous))
+            .text.strip()
+            .strip("\"'")
+        )
+        rewritten = rewritten or previous  # never retrieve with an empty query
+        return {
+            "current_query": rewritten,
+            "retry_count": state["retry_count"] + 1,
+            "trace": [f"Query rewrite → {rewritten}"],
+        }
+
+    def generate_from_kb(state: AgentState) -> dict:
+        answer = llm.invoke(
+            prompts.ANSWER_FROM_KB.format(
+                guard=prompts.INJECTION_GUARD,
+                question=state["question"],
+                evidence=format_kb_evidence(state["kb_docs"], settings.max_chunk_chars),
+            )
+        ).text
+        return {
+            "answer": answer,
+            "source_used": "private_kb",
+            "citations": kb_citations(state["kb_docs"]),
+            "trace": ["Answer → PRIVATE KB"],
+        }
+
+    def generate_from_web(state: AgentState) -> dict:
+        answer = llm.invoke(
+            prompts.ANSWER_FROM_WEB.format(
+                guard=prompts.INJECTION_GUARD,
+                question=state["question"],
+                evidence=state["web_results"],
+            )
+        ).text
+        return {
+            "answer": answer,
+            "source_used": "web_search",
+            "citations": state["web_citations"],
+            "trace": ["Answer → WEB SEARCH"],
+        }
+
+    def direct_answer(state: AgentState) -> dict:
+        answer = llm.invoke(prompts.DIRECT.format(question=state["question"])).text
+        return {"answer": answer, "source_used": "direct", "trace": ["Direct reply → no retrieval"]}
+
+    def insufficient(state: AgentState) -> dict:
+        return {
+            "answer": prompts.INSUFFICIENT,
+            "source_used": "insufficient_evidence",
+            # No sources for an answer we declined to give.
+            "citations": [],
+            "trace": ["Stopped → insufficient evidence"],
+        }
+
+    return {
+        "route_question": route_question,
+        "retrieve_kb": retrieve_kb,
+        "grade_kb": grade_kb,
+        "search_web": search_web,
+        "grade_web": grade_web,
+        "rewrite_query": rewrite_query,
+        "generate_from_kb": generate_from_kb,
+        "generate_from_web": generate_from_web,
+        "direct_answer": direct_answer,
+        "insufficient": insufficient,
+    }
+
+
+# Routing functions: pure decisions on state, no I/O.
+
+
+def after_route(state: AgentState) -> Literal["retrieve_kb", "direct_answer"]:
+    return "retrieve_kb" if state["route"] == "kb" else "direct_answer"
+
+
+def after_kb_grade(state: AgentState) -> Literal["generate_from_kb", "search_web"]:
+    return "generate_from_kb" if state["kb_grade"] == "good" else "search_web"
+
+
+def make_after_web_grade(max_retries: int):
+    def after_web_grade(
+        state: AgentState,
+    ) -> Literal["generate_from_web", "rewrite_query", "insufficient"]:
+        if state["web_grade"] == "good":
+            return "generate_from_web"
+        if state["retry_count"] < max_retries:
+            return "rewrite_query"
+        return "insufficient"
+
+    return after_web_grade
