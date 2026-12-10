@@ -18,7 +18,9 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
     api_key = settings.llm_api_key()
     if api_key is None:
         env_name = f"{settings.llm_provider.upper()}_API_KEY"
-        raise MissingCredentialError(f"{env_name} is not set (LLM_PROVIDER={settings.llm_provider})")
+        raise MissingCredentialError(
+            f"{env_name} is not set (LLM_PROVIDER={settings.llm_provider})"
+        )
 
     return init_chat_model(
         settings.llm_model,

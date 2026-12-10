@@ -54,3 +54,5 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
+# The formatter handles line length; long strings and messages are fine.
+ignore = ["E501"]
