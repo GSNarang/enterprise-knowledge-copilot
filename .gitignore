@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets: never commit real keys
+.env
+.env.*
+!.env.example
+
+# Local runtime data (audit log holds user questions; uploads hold company docs)
+data/*.db
+data/uploads/
+
+# Embedding model cache
+.cache/
+local_cache/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
