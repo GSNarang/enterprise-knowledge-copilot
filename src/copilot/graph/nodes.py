@@ -24,10 +24,15 @@ def structured_call[T: BaseModel](
 ) -> T:
     """Ask for JSON and validate it against `schema`.
 
-    Only unparseable output falls back to `default`; auth, network and rate-limit
-    errors still raise, so real problems are never hidden behind a default.
+    An empty or whitespace reply is retried exactly once. Only unparseable output
+    falls back to `default`; auth, network and rate-limit errors still raise, so
+    real problems are never hidden behind a default.
     """
     text = llm.invoke(prompt).text
+    if not text.strip():
+        # An empty reply is a transient blip, not bad output; one retry recovers it cheaply.
+        logger.warning("Empty %s reply, retrying once", schema.__name__)
+        text = llm.invoke(prompt).text
     try:
         start, end = text.index("{"), text.rindex("}") + 1
         return schema.model_validate(json.loads(text[start:end]))

@@ -1,5 +1,7 @@
 """Every branch of the corrective-RAG graph, tested offline with scripted replies."""
 
+import logging
+
 from copilot.graph import prompts
 from copilot.graph.builder import ask, build_graph
 from tests.fakes import VPN_DOC, WEB_RESULT, make_deps
@@ -92,6 +94,36 @@ def test_router_json_wrapped_in_prose_is_still_parsed():
 
     assert result["source_used"] == "direct"
     assert kb_queries == []
+
+
+def test_empty_router_reply_is_retried_once(caplog):
+    caplog.set_level(logging.WARNING, logger="copilot.graph.nodes")
+    deps, kb_queries, web_queries = make_deps("", '{"route": "direct"}', "Happy to help!")
+    result = ask(build_graph(deps), "Thanks!")
+
+    assert result["route"] == "direct"
+    assert result["source_used"] == "direct"
+    assert kb_queries == [] and web_queries == []
+    assert "retrying once" in caplog.text
+    assert "Unparseable" not in caplog.text
+
+
+def test_two_empty_router_replies_fall_back_to_kb():
+    deps, kb_queries, web_queries = make_deps(
+        "",
+        "",
+        # Reaching the KB answer proves exactly one retry: a second "" sent to
+        # the grader would grade weak and push the run to web search.
+        '{"grade": "good"}',
+        "Answer.",
+        docs=[VPN_DOC],
+    )
+    result = ask(build_graph(deps), "q")
+
+    assert result["route"] == "kb"
+    assert result["source_used"] == "private_kb"
+    assert kb_queries == ["q"]
+    assert web_queries == []
 
 
 def test_web_search_outage_degrades_to_insufficient():
