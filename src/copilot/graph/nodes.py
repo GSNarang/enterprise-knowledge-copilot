@@ -90,6 +90,7 @@ def make_nodes(deps: CopilotDeps) -> dict:
             EvidenceGrade,
             prompts.GRADE_KB.format(
                 guard=prompts.INJECTION_GUARD,
+                secrets_rule=prompts.SECRETS_RULE,
                 question=state["question"],
                 evidence=format_kb_evidence(state["kb_docs"], settings.max_chunk_chars),
             ),
@@ -119,6 +120,7 @@ def make_nodes(deps: CopilotDeps) -> dict:
             EvidenceGrade,
             prompts.GRADE_WEB.format(
                 guard=prompts.INJECTION_GUARD,
+                secrets_rule=prompts.SECRETS_RULE,
                 question=state["question"],
                 evidence=state["web_results"],
             ),
