@@ -9,6 +9,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+LLMProvider = Literal["groq", "openai", "anthropic"]
+
+DEFAULT_MODELS: dict[str, str] = {
+    "groq": "openai/gpt-oss-20b",
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-opus-5-5",
+}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -20,10 +28,12 @@ class Settings(BaseSettings):
     app_name: str = "Enterprise Knowledge Copilot"
 
     # LLM
-    llm_provider: Literal["groq", "openai"] = "groq"
-    llm_model: str = "openai/gpt-oss-20b"
+    llm_provider: LLMProvider = "groq"
+    # Empty means "use the provider's default" from DEFAULT_MODELS.
+    llm_model: str = ""
     groq_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
 
     # Retrieval
     pinecone_api_key: SecretStr | None = None
@@ -51,7 +61,14 @@ class Settings(BaseSettings):
     upload_dir: Path = PROJECT_ROOT / "data" / "uploads"
 
     def llm_api_key(self) -> SecretStr | None:
-        return self.groq_api_key if self.llm_provider == "groq" else self.openai_api_key
+        return {
+            "groq": self.groq_api_key,
+            "openai": self.openai_api_key,
+            "anthropic": self.anthropic_api_key,
+        }[self.llm_provider]
+
+    def resolved_llm_model(self) -> str:
+        return self.llm_model or DEFAULT_MODELS[self.llm_provider]
 
 
 @lru_cache

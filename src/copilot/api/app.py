@@ -54,7 +54,9 @@ def create_app(
             app.state.graph = graph
         app.state.audit = AuditLog(settings.audit_db_path)
         logger.info(
-            "Copilot ready (provider=%s, model=%s)", settings.llm_provider, settings.llm_model
+            "Copilot ready (provider=%s, model=%s)",
+            settings.llm_provider,
+            settings.resolved_llm_model(),
         )
         yield
 
@@ -68,7 +70,11 @@ def create_app(
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "provider": settings.llm_provider, "model": settings.llm_model}
+        return {
+            "status": "ok",
+            "provider": settings.llm_provider,
+            "model": settings.resolved_llm_model(),
+        }
 
     @app.post("/api/chat", response_model=ChatResponse)
     async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
