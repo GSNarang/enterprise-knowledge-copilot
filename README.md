@@ -27,7 +27,7 @@ Every LLM decision (route, grade) is a small JSON-only call parsed into a Pydant
 | Layer | Tool | Why |
 |---|---|---|
 | Orchestration | LangGraph `StateGraph` | Explicit, testable control flow with conditional edges and a bounded retry loop |
-| LLM | Groq (`openai/gpt-oss-20b`) or OpenAI, chosen by `LLM_PROVIDER` | `init_chat_model` makes the provider a setting, not a code change |
+| LLM | Groq (`openai/gpt-oss-20b`), OpenAI or Anthropic (`claude-opus-5-5`), chosen by `LLM_PROVIDER` | `init_chat_model` makes the provider a setting, not a code change |
 | Embeddings | FastEmbed (`all-MiniLM-L6-v2`, 384-d, ONNX) | Runs locally on CPU without PyTorch; free |
 | Vector store | Pinecone serverless | Managed, namespaces per knowledge base |
 | Web fallback | Tavily | Search API built for LLM grounding |
@@ -49,7 +49,7 @@ src/copilot/
   web/                 HTML template and static assets
 tests/                 offline tests with a scripted fake LLM (no API keys needed)
 scripts/               smoke test against the real services
-docs/                  architecture, roadmap and per-phase walkthroughs
+docs/                  roadmap and per-phase walkthroughs
 ```
 
 ## Quick start

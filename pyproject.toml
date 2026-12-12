@@ -15,10 +15,10 @@ dependencies = [
     "langgraph>=1.0",
     "langchain>=1.0",
     "langchain-core>=1.0",
+    "langchain-anthropic>=1.0",
     "langchain-groq>=1.0",
     "langchain-openai>=1.0",
     # Retrieval
-    "langchain-community>=0.4",
     "fastembed>=0.7",
     "langchain-pinecone>=0.2.12",
     "langchain-tavily>=0.2",
@@ -55,3 +55,5 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
+# The formatter handles line length; long strings and messages are fine.
+ignore = ["E501"]
