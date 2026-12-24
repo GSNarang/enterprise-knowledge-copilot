@@ -4,7 +4,7 @@ An IT-support copilot that answers employee questions from a **private knowledge
 
 It is built as an explicit **LangGraph** state machine (corrective RAG), served by **FastAPI**, with a small web UI that shows the agent's decision trace.
 
-> Status: milestone **A1** (corrective-RAG core). Later milestones add typed answers and a ticket tool with human approval, hybrid retrieval, evals in CI, tracing, Kubernetes + ELK, and a voice channel. See [docs/roadmap.md](docs/roadmap.md).
+> Status: milestone **A2** (typed answers, and support tickets filed only after human approval). Later milestones add hybrid retrieval, evals in CI, tracing, Kubernetes + ELK, and a voice channel. See [docs/roadmap.md](docs/roadmap.md).
 
 ## How it works
 
@@ -18,9 +18,23 @@ flowchart LR
   GW -->|good| AW[answer from web + citations]
   GW -->|weak, retries left| RW[rewrite query] --> K
   GW -->|weak, no retries| X[insufficient evidence]
+  AK & AW & X -->|ticket suggested| P{{pause for approval}}
+  P -->|approved| T[create ticket]
+  P -->|rejected| N[end, nothing filed]
 ```
 
 Every LLM decision (route, grade) is a small JSON-only call parsed into a Pydantic model. If the model returns something unparseable, the node falls back to a safe default (route to the KB, grade as weak) and logs a warning.
+
+### Tickets need a person's approval
+
+When IT has to step in, the answer includes a suggested ticket and the run **pauses**. `/api/chat` returns `status: "awaiting_approval"` and a `thread_id`; the UI shows Approve and Reject buttons, which call:
+
+```bash
+curl -X POST localhost:8080/api/approve/<thread_id> \
+  -H 'Content-Type: application/json' -d '{"approved": true}'
+```
+
+Tickets go to a mock service desk (a SQLite table). There is no user login yet: anyone holding the random `thread_id` can decide on that ticket.
 
 ## Tech stack
 
@@ -32,7 +46,8 @@ Every LLM decision (route, grade) is a small JSON-only call parsed into a Pydant
 | Vector store | Pinecone serverless | Managed, namespaces per knowledge base |
 | Web fallback | Tavily | Search API built for LLM grounding |
 | API + UI | FastAPI, Jinja2, vanilla JS | Small and easy to read |
-| Audit | SQLite | Every question, route and trace is recorded |
+| Paused runs | LangGraph `PostgresSaver` | A run waiting for approval survives a restart |
+| Audit | SQLite | Every question, route, trace and ticket decision is recorded |
 | Tooling | uv, ruff, pytest, GitHub Actions | Fast installs, lint, offline tests in CI |
 
 ## Project layout
@@ -46,6 +61,8 @@ src/copilot/
   graph/               state, prompts, nodes, graph builder, dependencies
   api/                 FastAPI app factory, routes, schemas
   audit.py             SQLite audit log
+  checkpoint.py        where paused runs are kept (Postgres or memory)
+  tickets.py           mock service desk (SQLite)
   web/                 HTML template and static assets
 tests/                 offline tests with a scripted fake LLM (no API keys needed)
 scripts/               smoke test against the real services
@@ -61,10 +78,17 @@ uv run copilot-ingest data/sample_kb
 uv run uvicorn copilot.api.app:app --reload --port 8080
 ```
 
+To keep paused runs across restarts, start Postgres and set `DATABASE_URL` in `.env` to the value shown in `.env.example`. Without it they are held in memory.
+
+```bash
+docker compose up -d --wait
+```
+
 Open http://localhost:8080 and try the example questions.
 
 ```bash
 uv run pytest                    # offline tests, no keys needed
+TEST_DATABASE_URL=postgresql://copilot:copilot@localhost:5433/copilot uv run pytest   # plus Postgres
 uv run ruff check .              # lint
 uv run python scripts/smoke_scenarios.py   # end-to-end against real services
 ```

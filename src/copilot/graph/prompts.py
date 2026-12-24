@@ -70,12 +70,16 @@ ANSWER_FORMAT = """Respond with only a JSON object with these keys:
   partly does, "low" if you are unsure.
 - "suggested_ticket": null, or an object with "title", "description", "priority" ("low",
   "medium" or "high") and "category" ("hardware", "software", "access", "network" or
-  "other"). Suggest a ticket only when the user needs hands-on help from IT that they cannot
-  complete themselves: failed hardware, a device that will not power on or boot, an access
-  request, or a problem the evidence says to escalate to the IT Service Desk. Never put
-  passwords, secrets or MFA codes in a ticket.
-Example: {"answer": "1. Restart the client.\\n2. Try another gateway.", "confidence": "high",
-"suggested_ticket": null}"""
+  "other"). Include a ticket when IT will probably have to act: a device that will not power
+  on or boot, broken or lost hardware, an access request, or a problem the evidence says to
+  escalate to the IT Service Desk. In those cases include it even if you also give steps to
+  try first; the user decides whether to file it. Use null for how-to and policy questions.
+  Never put passwords, secrets or MFA codes in a ticket.
+Example without a ticket: {"answer": "1. Restart the client.\\n2. Try another gateway.",
+"confidence": "high", "suggested_ticket": null}
+Example with a ticket: {"answer": "Try another cable. If it stays dark, IT must check it.",
+"confidence": "medium", "suggested_ticket": {"title": "Monitor does not turn on",
+"description": "Monitor stays dark.", "priority": "medium", "category": "hardware"}}"""
 
 ANSWER_FROM_KB = """You are an enterprise IT support copilot. Answer ONLY from the private
 company knowledge base below. Be concise, actionable and safe; use numbered steps when the

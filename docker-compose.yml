@@ -1,0 +1,21 @@
+# Local Postgres for paused runs. The password is for this local container only.
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_USER: copilot
+      POSTGRES_PASSWORD: copilot
+      POSTGRES_DB: copilot
+    ports:
+      # Reachable from this machine only; 5433 avoids clashing with another Postgres.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - copilot-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U copilot"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  copilot-pg:

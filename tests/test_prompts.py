@@ -29,9 +29,11 @@ def test_answer_prompts_request_the_typed_format(template):
     assert prompts.INJECTION_GUARD in rendered
 
 
-def test_answer_format_example_is_valid_copilot_answer():
+def test_answer_format_examples_are_valid_copilot_answers():
     from copilot.graph.nodes import parse_json
     from copilot.graph.state import CopilotAnswer
 
-    example = prompts.ANSWER_FORMAT.split("Example: ", 1)[1]
-    assert parse_json(CopilotAnswer, example) is not None
+    examples = prompts.ANSWER_FORMAT.split("Example with")[1:]
+    parsed = [parse_json(CopilotAnswer, e) for e in examples]
+
+    assert [bool(p.suggested_ticket) for p in parsed] == [False, True]

@@ -6,9 +6,11 @@
 
 import logging
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -18,10 +20,24 @@ from fastapi.templating import Jinja2Templates
 from langchain_core.vectorstores import VectorStore
 from langgraph.graph.state import CompiledStateGraph
 
-from copilot.api.schemas import ChatRequest, ChatResponse, IngestResponse
+from copilot.api.schemas import (
+    ApproveRequest,
+    ApproveResponse,
+    ChatRequest,
+    ChatResponse,
+    IngestResponse,
+)
 from copilot.audit import AuditLog
+from copilot.checkpoint import open_checkpointer
 from copilot.config import Settings, get_settings
-from copilot.graph.builder import ask, build_graph
+from copilot.graph.builder import (
+    NotAwaitingApproval,
+    UnknownThread,
+    ask,
+    build_graph,
+    decide_ticket,
+    is_awaiting_approval,
+)
 from copilot.ingestion.loaders import SUPPORTED_SUFFIXES, UnsupportedFileType, load_file
 from copilot.ingestion.pipeline import ingest
 from copilot.logging_setup import configure_logging
@@ -41,24 +57,30 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         configure_logging()
-        if graph is None or vectorstore is None:
-            # Imported lazily: building these talks to Pinecone and loads the embedding model.
-            from copilot.graph.deps import build_production_deps
-            from copilot.retrieval.vectorstore import build_vectorstore
+        # An injected graph brings its own checkpointer.
+        with open_checkpointer(settings) if graph is None else nullcontext() as checkpointer:
+            if graph is None or vectorstore is None:
+                # Imported lazily: building these talks to Pinecone and loads the embedding model.
+                from copilot.graph.deps import build_production_deps
+                from copilot.retrieval.vectorstore import build_vectorstore
 
-            store = vectorstore or build_vectorstore(settings)
-            app.state.vectorstore = store
-            app.state.graph = graph or build_graph(build_production_deps(settings))
-        else:
-            app.state.vectorstore = vectorstore
-            app.state.graph = graph
-        app.state.audit = AuditLog(settings.audit_db_path)
-        logger.info(
-            "Copilot ready (provider=%s, model=%s)",
-            settings.llm_provider,
-            settings.resolved_llm_model(),
-        )
-        yield
+                app.state.vectorstore = vectorstore or build_vectorstore(settings)
+                app.state.graph = graph or build_graph(
+                    build_production_deps(settings), checkpointer
+                )
+            else:
+                app.state.vectorstore = vectorstore
+                app.state.graph = graph
+            app.state.audit = AuditLog(settings.audit_db_path)
+            # Two clicks at once must not both act on the same paused run. This covers one
+            # process; across several, the ticket's idempotency key still prevents duplicates.
+            app.state.decision_lock = Lock()
+            logger.info(
+                "Copilot ready (provider=%s, model=%s)",
+                settings.llm_provider,
+                settings.resolved_llm_model(),
+            )
+            yield
 
     app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
@@ -78,9 +100,15 @@ def create_app(
 
     @app.post("/api/chat", response_model=ChatResponse)
     async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
+        # A random ID per question. Holding it is what lets a client decide on the ticket.
+        thread_id = str(uuid4())
+        graph, audit = request.app.state.graph, request.app.state.audit
         # The graph is synchronous; run it off the event loop so other requests aren't blocked.
-        result = await run_in_threadpool(ask, request.app.state.graph, payload.question)
-        request.app.state.audit.record(payload.question, result["source_used"], result["trace"])
+        result = await run_in_threadpool(ask, graph, payload.question, thread_id)
+        awaiting = await run_in_threadpool(is_awaiting_approval, graph, thread_id)
+        audit.record(payload.question, result["source_used"], result["trace"])
+        if awaiting:
+            audit.record_ticket_event(thread_id, "proposed")
         return ChatResponse(
             answer=result["answer"],
             confidence=result["confidence"],
@@ -89,7 +117,31 @@ def create_app(
             citations=result["citations"],
             trace=result["trace"],
             final_query=result["current_query"],
+            thread_id=thread_id,
+            status="awaiting_approval" if awaiting else "completed",
         )
+
+    # A plain `def`: FastAPI runs it in a worker thread, so the lock never blocks the event loop.
+    @app.post("/api/approve/{thread_id}", response_model=ApproveResponse)
+    def approve(thread_id: str, payload: ApproveRequest, request: Request) -> ApproveResponse:
+        state = request.app.state
+        with state.decision_lock:
+            try:
+                result = decide_ticket(state.graph, thread_id, payload.approved)
+            except UnknownThread as exc:
+                raise HTTPException(404, "No run with this ID") from exc
+            except NotAwaitingApproval as exc:
+                raise HTTPException(409, "This ticket has already been decided") from exc
+            except Exception as exc:
+                logger.exception("Filing the ticket failed")
+                state.audit.record_ticket_event(thread_id, "filing_failed")
+                raise HTTPException(502, "The ticket could not be filed. Try again.") from exc
+
+            state.audit.record_ticket_event(thread_id, result["ticket_decision"])
+            ticket = result["ticket"]
+            if ticket:
+                state.audit.record_ticket_event(thread_id, "created", ticket["id"])
+        return ApproveResponse(status="created" if ticket else "rejected", ticket=ticket)
 
     @app.post("/api/ingest", response_model=IngestResponse)
     async def ingest_upload(
