@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, StrictBool
 
 from copilot.graph.state import SuggestedTicket
 
@@ -22,6 +24,24 @@ class ChatResponse(BaseModel):
     citations: list[CitationOut]
     trace: list[str]
     final_query: str
+    # Pass to /api/approve/{thread_id} when status is "awaiting_approval".
+    thread_id: str
+    status: Literal["completed", "awaiting_approval"]
+
+
+class ApproveRequest(BaseModel):
+    # Strict, so a stray string such as "no" is an error rather than a guess.
+    approved: StrictBool
+
+
+class TicketOut(SuggestedTicket):
+    id: str
+    created_at: str
+
+
+class ApproveResponse(BaseModel):
+    status: Literal["created", "rejected"]
+    ticket: TicketOut | None
 
 
 class IngestResponse(BaseModel):

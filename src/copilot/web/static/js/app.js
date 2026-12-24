@@ -6,15 +6,30 @@ const sourceUsed = document.getElementById('sourceUsed');
 
 function escapeHtml(s=''){return s.replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));}
 function formatText(s=''){return escapeHtml(s).replace(/\n/g,'<br>');}
-function ticketCard(t){
-  if(!t) return '';
-  return `<div class="ticket-card"><div class="ticket-head"><strong>Suggested ticket</strong><span class="ticket-tag">${escapeHtml(t.priority)} · ${escapeHtml(t.category)}</span></div><div class="ticket-title">${escapeHtml(t.title)}</div><div class="ticket-desc">${formatText(t.description)}</div><div class="ticket-note">Not filed yet. Approval comes in a later release.</div></div>`;
+function ticketCard(t, threadId){
+  const card=document.createElement('div'); card.className='ticket-card';
+  card.innerHTML=`<div class="ticket-head"><strong>Suggested ticket</strong><span class="ticket-tag">${escapeHtml(t.priority)} · ${escapeHtml(t.category)}</span></div><div class="ticket-title">${escapeHtml(t.title)}</div><div class="ticket-desc">${formatText(t.description)}</div><div class="ticket-actions"><button type="button" class="approve">Approve</button><button type="button" class="reject">Reject</button></div><div class="ticket-note" role="status">Nothing is filed until you approve.</div>`;
+  const actions=card.querySelector('.ticket-actions'), note=card.querySelector('.ticket-note');
+  const decide=async approved=>{
+    actions.querySelectorAll('button').forEach(b=>b.disabled=true); note.textContent=approved?'Filing ticket...':'Rejecting...';
+    try{
+      const res=await fetch(`/api/approve/${encodeURIComponent(threadId)}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({approved})});
+      const data=await res.json();
+      if(res.status===404||res.status===409){actions.remove(); note.textContent=data.detail; return;}
+      if(!res.ok) throw new Error(data.detail||'Request failed');
+      actions.remove(); note.textContent=data.ticket?`Ticket ${data.ticket.id} created.`:'Rejected. No ticket was filed.';
+    }catch(e){note.textContent=`Error: ${e.message}`; actions.querySelectorAll('button').forEach(b=>b.disabled=false);}
+  };
+  card.querySelector('.approve').onclick=()=>decide(true); card.querySelector('.reject').onclick=()=>decide(false);
+  return card;
 }
-function addMessage(role, text, source='', citations=[], confidence='', ticket=null){
+function addMessage(role, text, data={}){
+  const source=data.source_used||'', citations=data.citations||[], confidence=data.confidence||'';
   const wrap=document.createElement('div'); wrap.className=`message ${role}`;
   const citeHtml=citations.length?`<div class="citations"><strong>Sources</strong><br>${citations.map(c=>c.url?`<a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">${escapeHtml(c.title)}</a>`:escapeHtml(c.title)).join('<br>')}</div>`:'';
   const confHtml=confidence?`<span class="confidence conf-${escapeHtml(confidence)}">${escapeHtml(confidence)} confidence</span>`:'';
-  wrap.innerHTML=`<div class="avatar">AI</div><div class="bubble">${formatText(text)}${source?`<div class="answer-source">Source: ${escapeHtml(source)}</div>`:''}${confHtml}${citeHtml}${ticketCard(ticket)}</div>`;
+  wrap.innerHTML=`<div class="avatar">AI</div><div class="bubble">${formatText(text)}<div>${source?`<div class="answer-source">Source: ${escapeHtml(source)}</div>`:''}${confHtml}</div>${citeHtml}</div>`;
+  if(data.status==='awaiting_approval') wrap.querySelector('.bubble').appendChild(ticketCard(data.suggested_ticket, data.thread_id));
   chat.appendChild(wrap); chat.scrollTop=chat.scrollHeight;
 }
 function renderTrace(items=[]){trace.innerHTML=items.length?items.map(x=>`<div class="trace-item">${escapeHtml(x)}</div>`).join(''):'<div class="empty">No trace.</div>';}
@@ -24,7 +39,7 @@ async function askAgent(q){
   try{
     const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})});
     const data=await res.json(); if(!res.ok) throw new Error(data.detail||'Request failed');
-    addMessage('assistant',data.answer,data.source_used,data.citations||[],data.confidence,data.suggested_ticket); renderTrace([...(data.trace||[]), `Final query: ${data.final_query}`]); sourceUsed.textContent=data.source_used;
+    addMessage('assistant',data.answer,data); renderTrace([...(data.trace||[]), `Final query: ${data.final_query}`]); sourceUsed.textContent=data.source_used;
   }catch(e){addMessage('assistant',`Error: ${e.message}`); renderTrace(['Request failed']); sourceUsed.textContent='Error';}
   finally{btn.disabled=false;}
 }

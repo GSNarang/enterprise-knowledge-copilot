@@ -44,7 +44,7 @@ class FakeTickets:
         if self.failures:
             self.failures -= 1
             raise ConnectionError("service desk is down")
-        return {**ticket, "id": "INC-0001"}
+        return {**ticket, "id": "INC-0001", "created_at": "2026-01-01T00:00:00+00:00"}
 
 
 def make_deps(

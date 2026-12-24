@@ -8,6 +8,18 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: copilot
+          POSTGRES_PASSWORD: copilot
+          POSTGRES_DB: copilot
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U copilot" --health-interval 2s
+          --health-timeout 3s --health-retries 15
     steps:
       - uses: actions/checkout@v4
 
@@ -26,3 +38,5 @@ jobs:
       # Tests use fakes for the LLM, retriever and search, so no secrets are needed.
       - name: Test
         run: uv run pytest
+        env:
+          TEST_DATABASE_URL: postgresql://copilot:copilot@localhost:5433/copilot

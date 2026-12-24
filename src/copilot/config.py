@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     max_chunk_chars: int = 1500
     max_web_chars: int = 1200
 
+    # Paused runs. Empty keeps them in memory, so they are lost on restart.
+    database_url: SecretStr | None = None
+
     # Admin and storage
     admin_api_key: SecretStr | None = None
     audit_db_path: Path = PROJECT_ROOT / "data" / "audit.db"
