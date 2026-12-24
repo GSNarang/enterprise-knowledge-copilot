@@ -67,6 +67,9 @@ class AgentState(TypedDict):
     confidence: Literal["", "high", "medium", "low"]
     # Stored as a plain dict so any checkpointer can serialize it.
     suggested_ticket: dict | None
+    ticket_decision: Literal["", "approved", "rejected"]
+    # The filed ticket, including its ID; None until one is created.
+    ticket: dict | None
     source_used: SourceUsed
     citations: list[Citation]
     # The reducer appends each node's entries instead of overwriting the list,
@@ -88,6 +91,8 @@ def initial_state(question: str) -> AgentState:
         "answer": "",
         "confidence": "",
         "suggested_ticket": None,
+        "ticket_decision": "",
+        "ticket": None,
         "source_used": "",
         "citations": [],
         "trace": [],

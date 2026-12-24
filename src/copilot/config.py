@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     # Admin and storage
     admin_api_key: SecretStr | None = None
     audit_db_path: Path = PROJECT_ROOT / "data" / "audit.db"
+    tickets_db_path: Path = PROJECT_ROOT / "data" / "tickets.db"
     upload_dir: Path = PROJECT_ROOT / "data" / "uploads"
 
     def llm_api_key(self) -> SecretStr | None:

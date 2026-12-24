@@ -10,6 +10,9 @@ from typing import Literal
 
 from langchain_core.documents import Document
 from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph import END
+from langgraph.types import interrupt
 from pydantic import BaseModel, ValidationError
 
 from copilot.graph import prompts
@@ -251,6 +254,19 @@ def make_nodes(deps: CopilotDeps) -> dict:
             "trace": ["Stopped → insufficient evidence"],
         }
 
+    def request_approval(state: AgentState) -> dict:
+        # Resuming reruns this node from its first line, so it must have no side effects.
+        # Filing the ticket is a separate node for that reason.
+        approved = interrupt({"suggested_ticket": state["suggested_ticket"]})
+        # Only an explicit True files a ticket; anything else counts as a rejection.
+        decision = "approved" if approved is True else "rejected"
+        return {"ticket_decision": decision, "trace": [f"Ticket → {decision.upper()}"]}
+
+    def create_ticket(state: AgentState, config: RunnableConfig) -> dict:
+        # One question per thread, so the thread ID identifies this ticket across retries.
+        ticket = deps.create_ticket(state["suggested_ticket"], config["configurable"]["thread_id"])
+        return {"ticket": ticket, "trace": [f"Ticket created → {ticket['id']}"]}
+
     return {
         "route_question": route_question,
         "retrieve_kb": retrieve_kb,
@@ -262,6 +278,8 @@ def make_nodes(deps: CopilotDeps) -> dict:
         "generate_from_web": generate_from_web,
         "direct_answer": direct_answer,
         "insufficient": insufficient,
+        "request_approval": request_approval,
+        "create_ticket": create_ticket,
     }
 
 
@@ -287,3 +305,11 @@ def make_after_web_grade(max_retries: int):
         return "insufficient"
 
     return after_web_grade
+
+
+def after_answer(state: AgentState) -> Literal["request_approval", "__end__"]:
+    return "request_approval" if state["suggested_ticket"] else END
+
+
+def after_approval(state: AgentState) -> Literal["create_ticket", "__end__"]:
+    return "create_ticket" if state["ticket_decision"] == "approved" else END
