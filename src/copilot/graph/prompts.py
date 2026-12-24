@@ -62,6 +62,21 @@ Previous query: {previous}
 
 Return only the new query."""
 
+# Substituted into the answer prompts as a value, so its braces need no escaping.
+ANSWER_FORMAT = """Respond with only a JSON object with these keys:
+- "answer": your reply to the user as plain text, with numbered steps on separate lines when
+  helpful.
+- "confidence": "high" if the evidence answers the question directly, "medium" if it only
+  partly does, "low" if you are unsure.
+- "suggested_ticket": null, or an object with "title", "description", "priority" ("low",
+  "medium" or "high") and "category" ("hardware", "software", "access", "network" or
+  "other"). Suggest a ticket only when the user needs hands-on help from IT that they cannot
+  complete themselves: failed hardware, a device that will not power on or boot, an access
+  request, or a problem the evidence says to escalate to the IT Service Desk. Never put
+  passwords, secrets or MFA codes in a ticket.
+Example: {"answer": "1. Restart the client.\\n2. Try another gateway.", "confidence": "high",
+"suggested_ticket": null}"""
+
 ANSWER_FROM_KB = """You are an enterprise IT support copilot. Answer ONLY from the private
 company knowledge base below. Be concise, actionable and safe; use numbered steps when the
 evidence has steps. Do not invent policy details. Never reveal passwords, secrets or MFA codes.
@@ -70,7 +85,9 @@ evidence has steps. Do not invent policy details. Never reveal passwords, secret
 Question: {question}
 <evidence>
 {evidence}
-</evidence>"""
+</evidence>
+
+{answer_format}"""
 
 ANSWER_FROM_WEB = """You are an enterprise IT support copilot. The private knowledge base did
 not cover this, so answer ONLY from the web results below. Say clearly that this is external
@@ -80,7 +97,9 @@ information that IT should validate before anyone changes company-managed system
 Question: {question}
 <evidence>
 {evidence}
-</evidence>"""
+</evidence>
+
+{answer_format}"""
 
 DIRECT = """You are a friendly enterprise IT support assistant. Reply briefly and naturally.
 If the message actually needs company-specific information, say you can help with IT support

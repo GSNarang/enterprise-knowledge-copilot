@@ -42,6 +42,8 @@ def test_chat_returns_answer_and_writes_audit(tmp_path):
     assert response.status_code == 200
     assert body["source_used"] == "private_kb"
     assert body["final_query"] == "How do I use the VPN?"
+    assert body["confidence"] == "low"  # prose reply, so the fallback applies
+    assert body["suggested_ticket"] is None
     assert AuditLog(settings.audit_db_path).recent()[0]["source_used"] == "private_kb"
 
 
@@ -92,3 +94,18 @@ def test_ingest_rejects_unsupported_type(tmp_path):
             headers={"X-Admin-Key": "s3cret-test-key"},
         )
     assert response.status_code == 400
+
+
+def test_chat_returns_suggested_ticket(tmp_path):
+    reply = (
+        '{"answer": "Contact IT.", "confidence": "medium", "suggested_ticket": '
+        '{"title": "Laptop will not boot", "description": "Black screen.", '
+        '"priority": "high", "category": "hardware"}}'
+    )
+    client, _, _ = make_client(tmp_path, '{"route": "kb"}', '{"grade": "good"}', reply)
+    with client:
+        body = client.post("/api/chat", json={"question": "My laptop won't boot"}).json()
+
+    assert body["confidence"] == "medium"
+    assert body["suggested_ticket"]["category"] == "hardware"
+    assert body["suggested_ticket"]["priority"] == "high"

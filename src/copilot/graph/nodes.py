@@ -14,9 +14,35 @@ from pydantic import BaseModel, ValidationError
 
 from copilot.graph import prompts
 from copilot.graph.deps import CopilotDeps
-from copilot.graph.state import AgentState, Citation, EvidenceGrade, RouteDecision
+from copilot.graph.state import (
+    AgentState,
+    Citation,
+    CopilotAnswer,
+    EvidenceGrade,
+    RouteDecision,
+    SuggestedTicket,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def invoke_text(llm: BaseChatModel, prompt: str, label: str) -> str:
+    """Call the LLM, retrying exactly once if the reply is empty or whitespace."""
+    text = llm.invoke(prompt).text
+    if not text.strip():
+        # An empty reply is a transient blip, not bad output; one retry recovers it cheaply.
+        logger.warning("Empty %s reply, retrying once", label)
+        text = llm.invoke(prompt).text
+    return text
+
+
+def parse_json[T: BaseModel](schema: type[T], text: str) -> T | None:
+    """Validate the first-to-last brace span of `text` against `schema`, or return None."""
+    try:
+        start, end = text.index("{"), text.rindex("}") + 1
+        return schema.model_validate(json.loads(text[start:end]))
+    except (ValueError, json.JSONDecodeError, ValidationError):
+        return None
 
 
 def structured_call[T: BaseModel](
@@ -28,17 +54,46 @@ def structured_call[T: BaseModel](
     falls back to `default`; auth, network and rate-limit errors still raise, so
     real problems are never hidden behind a default.
     """
-    text = llm.invoke(prompt).text
-    if not text.strip():
-        # An empty reply is a transient blip, not bad output; one retry recovers it cheaply.
-        logger.warning("Empty %s reply, retrying once", schema.__name__)
-        text = llm.invoke(prompt).text
-    try:
-        start, end = text.index("{"), text.rindex("}") + 1
-        return schema.model_validate(json.loads(text[start:end]))
-    except (ValueError, json.JSONDecodeError, ValidationError):
+    text = invoke_text(llm, prompt, schema.__name__)
+    parsed = parse_json(schema, text)
+    if parsed is None:
         logger.warning("Unparseable %s output, using default: %r", schema.__name__, text[:200])
         return default
+    return parsed
+
+
+def answer_call(llm: BaseChatModel, prompt: str) -> CopilotAnswer:
+    """Get a typed answer; if the model ignores the format, keep its prose as the answer.
+
+    Losing a usable answer over a formatting slip would be worse than missing metadata,
+    so unparseable output becomes a low-confidence answer with no ticket.
+    """
+    text = invoke_text(llm, prompt, CopilotAnswer.__name__)
+    parsed = parse_json(CopilotAnswer, text)
+    if parsed is None:
+        logger.warning("Unparseable CopilotAnswer output, using raw text: %r", text[:200])
+        return CopilotAnswer(answer=text.strip(), confidence="low")
+    return parsed
+
+
+def answer_update(result: CopilotAnswer) -> dict:
+    ticket = result.suggested_ticket
+    return {
+        "answer": result.answer,
+        "confidence": result.confidence,
+        "suggested_ticket": ticket.model_dump() if ticket else None,
+    }
+
+
+def fallback_ticket(question: str) -> dict:
+    """The ticket offered when no source could answer: hand the question to a person."""
+    return SuggestedTicket(
+        title=question[:117] + "..." if len(question) > 120 else question,
+        description=(
+            f"User asked: {question[:1800]}\n"
+            "The copilot found no reliable answer in the knowledge base or web search."
+        ),
+    ).model_dump()
 
 
 def format_kb_evidence(docs: list[Document], max_chars: int) -> str:
@@ -148,30 +203,34 @@ def make_nodes(deps: CopilotDeps) -> dict:
         }
 
     def generate_from_kb(state: AgentState) -> dict:
-        answer = llm.invoke(
+        result = answer_call(
+            llm,
             prompts.ANSWER_FROM_KB.format(
                 guard=prompts.INJECTION_GUARD,
                 question=state["question"],
                 evidence=format_kb_evidence(state["kb_docs"], settings.max_chunk_chars),
-            )
-        ).text
+                answer_format=prompts.ANSWER_FORMAT,
+            ),
+        )
         return {
-            "answer": answer,
+            **answer_update(result),
             "source_used": "private_kb",
             "citations": kb_citations(state["kb_docs"]),
             "trace": ["Answer → PRIVATE KB"],
         }
 
     def generate_from_web(state: AgentState) -> dict:
-        answer = llm.invoke(
+        result = answer_call(
+            llm,
             prompts.ANSWER_FROM_WEB.format(
                 guard=prompts.INJECTION_GUARD,
                 question=state["question"],
                 evidence=state["web_results"],
-            )
-        ).text
+                answer_format=prompts.ANSWER_FORMAT,
+            ),
+        )
         return {
-            "answer": answer,
+            **answer_update(result),
             "source_used": "web_search",
             "citations": state["web_citations"],
             "trace": ["Answer → WEB SEARCH"],
@@ -184,6 +243,8 @@ def make_nodes(deps: CopilotDeps) -> dict:
     def insufficient(state: AgentState) -> dict:
         return {
             "answer": prompts.INSUFFICIENT,
+            "confidence": "low",
+            "suggested_ticket": fallback_ticket(state["question"]),
             "source_used": "insufficient_evidence",
             # No sources for an answer we declined to give.
             "citations": [],
