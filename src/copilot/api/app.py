@@ -83,6 +83,8 @@ def create_app(
         request.app.state.audit.record(payload.question, result["source_used"], result["trace"])
         return ChatResponse(
             answer=result["answer"],
+            confidence=result["confidence"],
+            suggested_ticket=result["suggested_ticket"],
             source_used=result["source_used"],
             citations=result["citations"],
             trace=result["trace"],

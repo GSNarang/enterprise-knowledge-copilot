@@ -155,3 +155,99 @@ def test_empty_rewrite_keeps_previous_query():
     ask(build_graph(deps), "original")
 
     assert kb_queries == ["original", "original"]
+
+
+def test_kb_answer_is_typed():
+    deps, _, _ = make_deps(
+        '{"route": "kb"}',
+        '{"grade": "good"}',
+        '{"answer": "1. Install NovaSecure VPN.", "confidence": "high", "suggested_ticket": null}',
+        docs=[VPN_DOC],
+    )
+    result = ask(build_graph(deps), "How do I connect to the VPN?")
+
+    assert result["answer"] == "1. Install NovaSecure VPN."
+    assert result["confidence"] == "high"
+    assert result["suggested_ticket"] is None
+
+
+def test_hardware_failure_suggests_ticket():
+    reply = (
+        '{"answer": "Hold the power button for 15 seconds, then contact IT.", '
+        '"confidence": "medium", "suggested_ticket": {"title": "Laptop will not boot", '
+        '"description": "Laptop shows a black screen; hard reset did not help.", '
+        '"priority": "high", "category": "hardware"}}'
+    )
+    deps, _, _ = make_deps(
+        '{"route": "kb"}',
+        '{"grade": "weak"}',
+        '{"grade": "good"}',
+        reply,
+        docs=[VPN_DOC],
+        web=WEB_RESULT,
+    )
+    result = ask(build_graph(deps), "My laptop won't boot")
+
+    assert result["source_used"] == "web_search"
+    assert result["confidence"] == "medium"
+    assert result["suggested_ticket"] == {
+        "title": "Laptop will not boot",
+        "description": "Laptop shows a black screen; hard reset did not help.",
+        "priority": "high",
+        "category": "hardware",
+    }
+
+
+def test_prose_answer_is_kept_with_low_confidence(caplog):
+    caplog.set_level(logging.WARNING, logger="copilot.graph.nodes")
+    deps, _, _ = make_deps(
+        '{"route": "kb"}', '{"grade": "good"}', "Use the VPN client.", docs=[VPN_DOC]
+    )
+    result = ask(build_graph(deps), "vpn?")
+
+    assert result["answer"] == "Use the VPN client."
+    assert result["confidence"] == "low"
+    assert result["suggested_ticket"] is None
+    assert "Unparseable CopilotAnswer" in caplog.text
+
+
+def test_invalid_ticket_fields_fall_back_to_prose():
+    # "urgent" is not an allowed priority, so the whole reply fails validation.
+    reply = (
+        '{"answer": "Contact IT.", "confidence": "high", "suggested_ticket": '
+        '{"title": "x", "description": "y", "priority": "urgent", "category": "hardware"}}'
+    )
+    deps, _, _ = make_deps('{"route": "kb"}', '{"grade": "good"}', reply, docs=[VPN_DOC])
+    result = ask(build_graph(deps), "help")
+
+    assert result["confidence"] == "low"
+    assert result["suggested_ticket"] is None
+
+
+def test_direct_reply_has_no_confidence_or_ticket():
+    deps, _, _ = make_deps('{"route": "direct"}', "Happy to help!")
+    result = ask(build_graph(deps), "Thanks!")
+
+    assert result["answer"] == "Happy to help!"
+    assert result["confidence"] == ""
+    assert result["suggested_ticket"] is None
+
+
+def test_insufficient_evidence_offers_a_ticket():
+    question = "Guest Wi-Fi on floor 9? " * 10  # longer than a ticket title allows
+    deps, _, _ = make_deps(
+        '{"route": "kb"}',
+        '{"grade": "weak"}',
+        "rewrite",
+        '{"grade": "weak"}',
+        docs=[],
+        web=WEB_RESULT,
+        max_retries=1,
+    )
+    result = ask(build_graph(deps), question)
+
+    ticket = result["suggested_ticket"]
+    assert result["confidence"] == "low"
+    assert len(ticket["title"]) == 120 and ticket["title"].endswith("...")
+    assert question in ticket["description"]
+    assert ticket["category"] == "other"

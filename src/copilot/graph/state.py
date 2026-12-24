@@ -19,6 +19,30 @@ class EvidenceGrade(BaseModel):
     )
 
 
+Confidence = Literal["high", "medium", "low"]
+
+
+class SuggestedTicket(BaseModel):
+    """A ticket the copilot proposes; nothing is filed until a person approves it."""
+
+    title: str = Field(max_length=120, description="Short summary of the problem")
+    description: str = Field(
+        max_length=2000, description="What the user reported and what was already tried"
+    )
+    priority: Literal["low", "medium", "high"] = "medium"
+    category: Literal["hardware", "software", "access", "network", "other"] = "other"
+
+
+class CopilotAnswer(BaseModel):
+    """The typed reply every answer node produces."""
+
+    answer: str = Field(description="The reply shown to the user")
+    confidence: Confidence = Field(description="How directly the evidence answers the question")
+    suggested_ticket: SuggestedTicket | None = Field(
+        default=None, description="Set only when the user needs hands-on help from IT"
+    )
+
+
 class Citation(TypedDict):
     title: str
     url: str
@@ -39,6 +63,10 @@ class AgentState(TypedDict):
     web_grade: Literal["", "good", "weak"]
     retry_count: int
     answer: str
+    # Empty for direct replies, which make no claim from evidence.
+    confidence: Literal["", "high", "medium", "low"]
+    # Stored as a plain dict so any checkpointer can serialize it.
+    suggested_ticket: dict | None
     source_used: SourceUsed
     citations: list[Citation]
     # The reducer appends each node's entries instead of overwriting the list,
@@ -58,6 +86,8 @@ def initial_state(question: str) -> AgentState:
         "web_grade": "",
         "retry_count": 0,
         "answer": "",
+        "confidence": "",
+        "suggested_ticket": None,
         "source_used": "",
         "citations": [],
         "trace": [],
