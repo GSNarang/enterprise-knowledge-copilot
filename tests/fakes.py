@@ -32,11 +32,27 @@ WEB_RESULT = {
 }
 
 
+class FakeTickets:
+    """Records every filing attempt; can fail the first few to simulate an outage."""
+
+    def __init__(self, failures: int = 0) -> None:
+        self.failures = failures
+        self.calls: list[tuple[dict, str]] = []
+
+    def create(self, ticket: dict, idempotency_key: str) -> dict:
+        self.calls.append((ticket, idempotency_key))
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("service desk is down")
+        return {**ticket, "id": "INC-0001"}
+
+
 def make_deps(
     *replies: str,
     docs: list[Document] | None = None,
     web: dict | Callable[[str], dict] | None = None,
     max_retries: int = 1,
+    tickets: FakeTickets | None = None,
 ) -> tuple[CopilotDeps, list[str], list[str]]:
     """Build deps plus lists that record every retrieval and web query."""
     kb_queries: list[str] = []
@@ -56,6 +72,7 @@ def make_deps(
         llm=scripted_llm(*replies),
         retrieve=retrieve,
         web_search=web_search,
+        create_ticket=(tickets or FakeTickets()).create,
         settings=Settings(_env_file=None, max_retries=max_retries),
     )
     return deps, kb_queries, web_queries
